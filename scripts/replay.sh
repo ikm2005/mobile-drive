@@ -49,8 +49,9 @@ if [[ -n "$app" ]]; then
   for _ in 1 2; do
     agent-device wait stable 3000 20000 "${target[@]}" >/dev/null 2>&1
     hit=""
-    if agent-device alert get "${target[@]}" --json 2>/dev/null | grep -q '"success": *true' \
-       && ! agent-device alert get "${target[@]}" 2>&1 | grep -qiE 'no (active )?alert'; then
+    # `<<<`, not a pipe: with pipefail, grep -q closing the pipe early can turn a match into a failure
+    if grep -q '"success": *true' <<<"$(agent-device alert get "${target[@]}" --json 2>/dev/null)" \
+       && ! grep -qiE 'no (active )?alert' <<<"$(agent-device alert get "${target[@]}" 2>&1)"; then
       agent-device alert dismiss "${target[@]}" >/dev/null 2>&1 && hit=1 && dismissed="${dismissed:+$dismissed+}alert"
     fi
     while IFS= read -r sel; do

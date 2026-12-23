@@ -64,7 +64,8 @@ These five runs were made after the other rows, not interleaved with them.
 ² Checked independently of the agent's claim: exactly one new record with the right related item.
 The misses: one baseline gave up, one baseline left two new rows, one walk left none.
 
-**Read these numbers with care.** One app, one task, one machine, five runs per row. Method:
+**Read these numbers with care.** One app, one task, one machine, five runs per row. The task is short
+and scripted: long QA walks in real use cost far more, up to 22M input tokens for one runner. Method:
 [tools/bench-method.md](tools/bench-method.md).
 
 ## How it compares
@@ -184,12 +185,12 @@ CI golden images, use Paparazzi, Roborazzi or swift-snapshot-testing.
 | Component | Name |
 |---|---|
 | The method: cost model, replay first, the walk loop, screenshot fallback ladder, safety | skill `mobile-drive:drive` |
-| Sonnet executor that returns PASS/FAIL in ≤ 20 lines | agent `mobile-drive:mobile-runner` |
+| Sonnet executor that returns PASS/FAIL/PARTIAL/BLOCKED in ≤ 20 lines | agent `mobile-drive:mobile-runner` |
 | Screen checks against a design: geometry, safe area, clipping, tap size, eyes on crops | skill `mobile-drive:ui-check`, `scripts/ui-audit.py`, `scripts/figma-spec.py` |
 | Haiku crop inspector that answers PASS/FAIL/UNSURE per item | agent `mobile-drive:ui-inspector` |
 | One-call replay with stale-session cleanup and popup preflight; it replays nothing if the app cannot be opened | `scripts/replay.sh` |
-| Reminder when an agent screenshots or pixel-taps instead of reading the tree: at the 1st, 4th and 12th raw call of a session. It names the skill and the runner, and never blocks | `PostToolUse` hook |
-| Zero-token metrics collector | hooks on `PostToolUse`, `PostToolUseFailure`, `SubagentStop`, `SessionEnd` |
+| Reminder when an agent screenshots or pixel-taps instead of reading the tree: at the 1st, 4th and 12th raw call of each agent. It names the skill and the runner (the runner itself is sent back to the tree), and never blocks | `PostToolUse` hook |
+| Zero-token metrics collector | hooks on `PostToolUse` (Bash and the subagent hand-back), `PostToolUseFailure`, `SubagentStop`, `SessionEnd` |
 | Machine setup, project setup, monthly retrospective | `/mobile-drive:setup`, `/mobile-drive:init`, `/mobile-drive:retro` |
 
 Turn off the hooks with `MOBILE_DRIVE_NO_NUDGE=1` or `MOBILE_DRIVE_NO_METRICS=1` in the `env` block
@@ -203,7 +204,7 @@ The metrics hook never prints anything, so it costs no tokens. Its data stays on
 - screenshot and coordinate-tap fallbacks, and the selector mix;
 - repeated taps and scroll loops;
 - batching and delegation;
-- runner reports;
+- runner reports: status, notes and flow name;
 - screen-check verdicts and counts, and the inspector's PASS/FAIL/UNSURE counts;
 - per-session tokens for the device work alone (the calls that issued a device command and the
   calls that read its output), next to the whole-session totals;

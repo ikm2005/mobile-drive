@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -376,11 +377,20 @@ with tempfile.TemporaryDirectory() as tmp:
         rc, out, _ = device("approve", "items", "--platform", "ios", "--force")
         spec = json.load(open(spec_p))
         expect("approve writes a baseline spec with a baseline PNG", rc == 0 and spec["source"] == "baseline" and
-               os.path.exists(spec.get("baseline_png", "")), (out, spec.get("source")))
+               os.path.exists(os.path.join(state, spec.get("baseline_png", "?"))), (out, spec.get("source")))
+        paths = [spec.get("baseline_png", "/")] + [e["crop"] for e in spec["elements"] if e.get("crop")]
+        expect("spec image paths are relative to the state folder", sorted(paths) ==
+               ["screens/items/baseline.png", "screens/items/ref/item_icon.png"], paths)
+        kept = sorted(os.path.relpath(os.path.join(d, n), os.path.join(state, "screens"))
+                      for d, _, names in os.walk(os.path.join(state, "screens")) for n in names)
+        expect("screens/ holds only specs, crops and baselines; the raw capture is under reports/", kept ==
+               ["items.spec.json", "items/baseline.png", "items/ref/item_icon.png"] and
+               os.path.exists(os.path.join(state, "reports", "capture", "items", "screen.png")), kept)
         r_px = os.path.join(tmp, "r-px")
         rc, out, _ = device("check", "items", "--platform", "ios", "--out", r_px)
         expect("check against a baseline runs the pixel diff", any(
-            x.startswith("diff screenshot --baseline " + spec.get("baseline_png", "?")) and "--json --out" in x
+            x.startswith("diff screenshot --baseline " + os.path.join(os.path.realpath(state), "screens", "items",
+                                                                      "baseline.png")) and "--json --out" in x
             for x in logged()), logged())
         expect("identical pixels: no pixels finding", rc == 0 and "pixels" not in out, out)
         # Only the pixel diff is over the limit (the icon is unchanged), so the whole-screen crop is the first
@@ -405,7 +415,33 @@ with tempfile.TemporaryDirectory() as tmp:
                             STUB_DIFF_JSON='{"success": true, "data": {"dimensionMismatch": true}}')
         expect("a size mismatch is a WARN of its own", rc == 0 and "screenshot size differs" in out, out)
         rc, out, _ = device("check", "items", "--platform", "ios", "--out", r_px, STUB_DIFF_JSON="not json")
-        expect("unreadable diff output is ignored", rc == 0 and "pixels" not in out, out)
+        expect("unreadable diff output is a WARN, not silence", rc == 0 and "WARN pixels" in out and
+               "agent-device diff failed: not json" in out, out)
+        # a committed spec on another machine: same files, another folder
+        moved = os.path.join(tmp, "teammate", "mobile-drive")
+        shutil.copytree(state, moved)
+        rc, out, _ = device("check", "items", "--platform", "ios", "--state", moved, "--out", os.path.join(tmp, "r-mv"))
+        expect("a moved state folder still finds its crops and baseline", rc == 0 and "pixels" not in out and
+               "0 for eyes" in out and any("--baseline " + moved in x for x in logged()), (out, logged()))
+        old = json.load(open(spec_p))  # written before 0.2.3: absolute paths
+        old["baseline_png"] = os.path.join(state, old["baseline_png"])
+        for e in old["elements"]:
+            if e.get("crop"):
+                e["crop"] = os.path.join(state, e["crop"])
+        rc, out, _ = device("check", "items", "--platform", "ios", "--out", os.path.join(tmp, "r-old"),
+                            "--spec", dump(os.path.join(tmp, "old.spec.json"), old))
+        expect("a spec with absolute paths still works", rc == 0 and "pixels" not in out and "0 for eyes" in out, out)
+        os.remove(os.path.join(moved, "screens", "items", "baseline.png"))
+        rc, out, _ = device("check", "items", "--platform", "ios", "--state", moved, "--out", os.path.join(tmp, "r-nb"))
+        expect("a missing baseline image is a WARN", rc == 0 and "WARN pixels" in out and "is missing" in out, out)
+        rc, out, _ = device("check", "items", "--platform", "ios", "--out", os.path.join(tmp, "r-ns"), "--no-screenshot")
+        expect("no screenshot to compare with the baseline is a WARN", rc == 0 and
+               "not compared with the baseline: no screenshot" in out, out)
+        with_path = os.environ["PATH"]
+        rc, out, _ = device("check", "items", "--platform", "ios", "--out", os.path.join(tmp, "r-nad"), "--snapshot", good,
+                            "--screenshot", shot, PATH=os.path.join(tmp, "nowhere"))
+        expect("no agent-device for the pixel diff is a WARN", rc == 0 and "agent-device not found" in out and
+               os.environ["PATH"] == with_path, out)
         rc, out, _ = device("approve", "plain", "--platform", "ios", STUB_SCREENSHOT_FAIL="1")
         plain = json.load(open(os.path.join(state, "screens", "plain.spec.json")))
         expect("approve without a screenshot keeps no baseline PNG", rc == 0 and "baseline_png" not in plain, plain)
@@ -581,8 +617,8 @@ with tempfile.TemporaryDirectory() as tmp:
                all(dummy not in u for u in urls) and dummy not in out + err, calls)
         expect("figma API: --images asks for the visual layer and saves its crop",
                any("/images/FILEKEY?ids=1%3A7&format=png" in u for u in urls) and
-               icon.get("crop") == os.path.join(api_state, "screens", "items", "ref", "item_icon.png") and
-               os.path.exists(icon.get("crop", "")), (urls, icon))
+               icon.get("crop") == os.path.join("screens", "items", "ref", "item_icon.png") and
+               os.path.exists(os.path.join(api_state, icon.get("crop", "?"))), (urls, icon))
         expect("figma API: source names the file and frame", api_spec.get("source") == "figma:FILEKEY/1:2",
                api_spec.get("source"))
     finally:

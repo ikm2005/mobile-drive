@@ -186,7 +186,7 @@ def main():
             if u:
                 dst = os.path.join(ref, el["key"] + ".png")
                 urllib.request.urlretrieve(u, dst)
-                el["crop"] = dst
+                el["crop"] = os.path.relpath(dst, state)  # specs are committed: no machine paths
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w") as f:
         json.dump(spec, f, indent=1, ensure_ascii=False)

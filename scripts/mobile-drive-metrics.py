@@ -4,7 +4,7 @@ nothing reaches the model's context. It appends one JSON line per mobile event t
 ~/.claude/mobile-drive/metrics/<YYYY-MM>.jsonl (override with MOBILE_DRIVE_METRICS_DIR), for
 `mobile-drive-stats.py` and the `/mobile-drive:retro` skill to review later.
 
-Registered for: PostToolUse + PostToolUseFailure (Bash), SubagentStop, SessionEnd.
+Registered for: PostToolUse (Bash, SubagentHandback), PostToolUseFailure (Bash), SubagentStop, SessionEnd.
 
 Recorded: command verbs, selector *kinds*, labels of elements acted on, flow names, replay
 outcomes, fallbacks, runner reports, screen-check verdicts and counts, inspector PASS/FAIL/UNSURE
@@ -25,7 +25,8 @@ import time
 
 DIR = os.path.expanduser(os.environ.get("MOBILE_DRIVE_METRICS_DIR", "~/.claude/mobile-drive/metrics"))
 KEEP_MONTHS = 6
-MOBILE = re.compile(r"agent-device|replay\.sh|ui-audit\.py|\badb\b|\bsimctl\b|\bidb\b|\baxe\b")
+MOBILE = re.compile(r"agent-device|replay\.sh|ui-audit\.py|\badb\b|\bsimctl\b|\bidb\b|\baxe\b"
+                    r"|\bscreencap\b|\buiautomator\b|\binput\s+(?:\w+\s+)?(?:tap|swipe|draganddrop)\b")
 AUDIT = re.compile(r"^ui-audit (\S+) (\w+): (PASS|FAIL) — (\d+) fail, (\d+) warn, (\d+) for eyes \(matched (\d+)/(\d+)\)",
                    re.M)
 RAW_FALLBACK = [
@@ -35,6 +36,13 @@ RAW_FALLBACK = [
     (re.compile(r"\badb\b[^|;&]*\bshell\s+input\s+(tap|swipe|draganddrop)\b"), "raw_tap"),
     (re.compile(r"\bidb\s+ui\s+(tap|swipe)\b"), "raw_tap"),
     (re.compile(r"\baxe\s+(tap|swipe)\b"), "raw_tap"),
+]
+# The same through a variable or a wrapper script (`$ADB shell input tap 1 2`, `./a.sh exec-out screencap -p`):
+# matched from the `shell`/`exec-out` word on, see wrapped_raw().
+WRAPPED_RAW = [
+    (re.compile(r"(exec-out|shell)\s+screencap\b"), "raw_screenshot"),
+    (re.compile(r"(exec-out|shell)\s+uiautomator\s+dump\b"), "raw_tree_dump"),
+    (re.compile(r"shell\s+input\s+(\w+\s+)?(tap|swipe|draganddrop)\b"), "raw_tap"),
 ]
 ACTIONS = {"press", "click", "tap", "fill", "longpress", "long-press", "swipe", "scroll", "type", "find"}
 RISKY = re.compile(r"\b(delete|remove|erase|reset|log ?out|sign ?out|unsubscribe|cancel subscription)\b", re.I)
@@ -185,6 +193,19 @@ def command_word(tokens):
     return i
 
 
+def wrapped_raw(tokens):
+    """Kind of raw call when adb hides behind a variable or a script: any command word, an optional
+    `-s <serial>`, then an unquoted `shell` or `exec-out`. `echo "adb shell …"` and `grep "shell input tap"`
+    have no such word, so they don't match."""
+    rest = tokens[1:]
+    if len(rest) > 1 and rest[0][0] == "-s":
+        rest = rest[2:]
+    if not rest or rest[0][1] or rest[0][0] not in ("shell", "exec-out"):
+        return None
+    text = " ".join(t for t, _ in rest)
+    return next((kind for pattern, kind in WRAPPED_RAW if pattern.match(text)), None)
+
+
 def strip_redirects(tokens):
     out, skip = [], False
     for text, quoted in tokens:
@@ -246,7 +267,9 @@ def parse_agent_device(tokens):
                 del ev["selector"]  # `type <text>`: the argument is the typed text itself — never recorded
             elif ev["selector"] == "ref":
                 ev["ref"] = target.split("~")[0]  # @e12~s345 → @e12
-            elif ev["selector"] != "coord":
+            elif ev["selector"] == "coord":
+                ev["at"] = " ".join(a for a in args[1:5] if selector_kind(a) == "coord")  # for is_repeat only
+            else:
                 ev["label"] = label_of(target)
             if ev.get("label") and RISKY.search(ev["label"]):
                 ev["risky"] = True
@@ -299,6 +322,8 @@ def on_bash(data):
                 if pattern.search(text):
                     write({**base, "kind": "fallback", "type": kind}, session)
                     break
+        elif i < len(seg) and wrapped_raw(seg[i:]):
+            write({**base, "kind": "fallback", "type": wrapped_raw(seg[i:])}, session)
         ev = parse_agent_device(seg)
         if not ev:
             continue
@@ -312,6 +337,7 @@ def on_bash(data):
                    "type": "coord_tap" if ev.get("selector") == "coord" else "ad_screenshot",
                    "scaled": ev.get("scaled", False)}, session)
         ev["repeat"] = is_repeat(session, base["agent"], ev)
+        ev.pop("at", None)  # coordinates are compared, never recorded
         write({**base, **ev}, session)
     if ad_count:
         write({**base, "kind": "call", "ad_commands": ad_count}, session)
@@ -322,34 +348,46 @@ def is_repeat(session, agent, ev):
     if ev["verb"] not in ACTIONS or ev["verb"] == "scroll" and ev.get("selector") == "until":
         return False
     key = os.path.join(DIR, ".sessions", f"{session}.{agent}.last")
-    sig = json.dumps([ev["verb"], ev.get("selector"), ev.get("ref"), ev.get("label"), ev.get("direction")])
+    sig = json.dumps([ev["verb"], ev.get("selector"), ev.get("ref"), ev.get("label"), ev.get("direction"),
+                      ev.get("at")])
     prev = open(key).read() if os.path.exists(key) else ""
     os.makedirs(os.path.dirname(key), exist_ok=True)
     open(key, "w").write(sig)
     return prev == sig
 
 
+def on_handback(data):
+    """Claude Code delivers a subagent's report through the SubagentHandback tool. SubagentStop fires for the
+    same agent, before or after, with the report or with leftover narration as its last message. Both rows
+    are logged with the agent's id, and mobile-drive-stats.py keeps the hand-back when there is one."""
+    record_report(data, (data.get("tool_input") or {}).get("message") or "", "handback")
+
+
 def on_subagent_stop(data):
-    agent = data.get("agent_type") or ""
+    record_report(data, data.get("last_assistant_message") or "", "stop")
+
+
+def record_report(data, msg, via):
+    """Record a mobile-runner or ui-inspector report; other agents are ignored."""
+    agent, session = data.get("agent_type") or "", data.get("session_id") or "unknown"
+    source = {"agent_id": data.get("agent_id"), "via": via}
     if agent == "ui-inspector" or agent.endswith(":ui-inspector"):
-        verdicts = collections.Counter(re.findall(r"^\S+?: (PASS|FAIL|UNSURE)\b", data.get("last_assistant_message") or "",
-                                                  re.M))
-        write({"kind": "inspector", "agent": "ui-inspector", **{k.lower(): v for k, v in verdicts.items()}},
-              data.get("session_id") or "unknown")
+        verdicts = collections.Counter(re.findall(r"^\S+?: (PASS|FAIL|UNSURE)\b", msg, re.M))
+        write({"kind": "inspector", "agent": "ui-inspector", **source, **{k.lower(): v for k, v in verdicts.items()}}, session)
         return
     if agent != "mobile-runner" and not agent.endswith(":mobile-runner"):  # plugin agents are namespaced
         return
-    msg = data.get("last_assistant_message") or ""
-    first = msg.strip().splitlines()[0] if msg.strip() else ""
-    status = "PASS" if first.startswith("PASS") else ("FAIL" if first.startswith("FAIL") else "UNKNOWN")
+    first = msg.strip().splitlines()[0].strip(" *#`") if msg.strip() else ""
+    m = re.match(r"(PASS|FAIL|PARTIAL|BLOCKED)\b", first)
+    status = m.group(1) if m else "UNKNOWN"
+    reason = first[len(m.group(1)) if m else 0:].strip(" *:—-")
     flow = re.search(r"^flow:\s*(.+)$", msg, re.M)
     notes = re.search(r"^notes:\s*(.*)", msg, re.M | re.S)
     note_lines = [l.strip(" -") for l in (notes.group(1).splitlines() if notes else []) if l.strip(" -")]
-    write({"kind": "runner", "agent": "mobile-runner", "status": status,
-           "reason": first[5:].strip()[:200] if status == "FAIL" else None,
+    write({"kind": "runner", "agent": "mobile-runner", **source, "status": status,
+           "reason": (reason[:200] or None) if status != "PASS" else None,
            "flow": (re.findall(r"[\w.-]+\.ad\b", flow.group(1)) or [None])[0] if flow else None,
-           "notes": [n[:200] for n in note_lines if n.lower() not in ("none", "n/a")][:15]},
-          data.get("session_id") or "unknown")
+           "notes": [n[:200] for n in note_lines if n.lower() not in ("none", "n/a")][:15]}, session)
 
 
 def issues_device_command(content):
@@ -434,6 +472,8 @@ def main():
         event = data.get("hook_event_name")
         if event in ("PostToolUse", "PostToolUseFailure") and data.get("tool_name") == "Bash":
             on_bash(data)
+        elif event == "PostToolUse" and data.get("tool_name") == "SubagentHandback":
+            on_handback(data)
         elif event == "SubagentStop":
             on_subagent_stop(data)
         elif event == "SessionEnd":

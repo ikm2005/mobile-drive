@@ -147,8 +147,9 @@ screenshots in your context.
 
 Every call re-sends the caller's whole context at the caller's model price. A walk of more than
 ~5 steps therefore goes to the `mobile-drive:mobile-runner` agent, which runs on Sonnet with this skill
-preloaded. It returns only `PASS|FAIL`, the flow path, what it created and ≤ 15 lines of notes,
-so device output never reaches the main thread. Only a replay (one `replay.sh` call) or a single
+preloaded. Brief it with the intent and the checks, not with adb commands: it follows them, and then
+walks by screenshot. It returns only `PASS|FAIL|PARTIAL|BLOCKED`, one line per check, the flow path,
+what it created and ≤ 15 lines of notes, so device output never reaches the main thread. Only a replay (one `replay.sh` call) or a single
 look is cheaper to run directly.
 
 ## 5. Safety
