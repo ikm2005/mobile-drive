@@ -22,6 +22,8 @@ task, and the metrics did not show it.
   the diff failed). It used to skip it silently.
 - `ui-audit.py capture` and `approve` keep the raw screenshot and snapshot in `reports/capture/<screen>/`
   (git-ignored) instead of `screens/`, which is meant to be committed.
+- `replay.sh`: the check for an open system alert could miss it when `grep -q` closed the pipe early
+  (shellcheck 0.12 SC2337).
 - Digest: taps at different coordinates no longer count as the same tap repeated, and a resumed
   session counts once.
 
