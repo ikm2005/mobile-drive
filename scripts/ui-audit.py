@@ -64,6 +64,25 @@ def state_dir():
         d = parent
 
 
+def portable(spec, state):
+    """Before saving: image paths relative to the state folder, so a committed spec works on any machine."""
+    for holder, key in [(spec, "baseline_png")] + [(e, "crop") for e in spec["elements"]]:
+        if holder.get(key):
+            holder[key] = os.path.relpath(holder[key], state)
+    return spec
+
+
+def load_spec(path, state):
+    """Read a spec and resolve its image paths against the state folder. Absolute ones (specs written
+    before 0.2.3) stay as they are."""
+    with open(path) as f:
+        spec = json.load(f)
+    for holder, key in [(spec, "baseline_png")] + [(e, "crop") for e in spec.get("elements", [])]:
+        if holder.get(key):
+            holder[key] = os.path.join(state, holder[key])
+    return spec
+
+
 def load_config(state, path=None):
     cfg = json.loads(json.dumps(DEFAULTS))
     path = path or os.path.join(state, "ui-check.json")
@@ -512,7 +531,14 @@ def audit(spec, snap, insets, cfg, image=None, out_dir=None, baseline_png=None, 
                     node_key.get(id(a)))
 
     # 3. pixel gate for an approved baseline
-    if baseline_png and screenshot and shutil.which("agent-device"):
+    skipped = None
+    if baseline_png and not os.path.exists(baseline_png):
+        skipped = f"baseline image {baseline_png} is missing; run approve again"
+    elif baseline_png and not (screenshot and os.path.exists(screenshot)):
+        skipped = "no screenshot of the current screen"
+    elif baseline_png and not shutil.which("agent-device"):
+        skipped = "agent-device not found"
+    elif baseline_png:
         diff_png = os.path.join(out_dir, "pixel-diff.png") if out_dir else None
         cmd = ["agent-device", "diff", "screenshot", "--baseline", baseline_png, screenshot, "--json"]
         res = subprocess.run(cmd + (["--out", diff_png] if diff_png else []), capture_output=True, text=True)
@@ -528,8 +554,10 @@ def audit(spec, snap, insets, cfg, image=None, out_dir=None, baseline_png=None, 
                 eyes.append({"item": "screen", "question": "Apart from clock, battery and live data, does the current "
                              "screen differ from the approved baseline? Name the region.", "ref": baseline_png,
                              "node": None, "whole": True})
-        except (ValueError, KeyError):
-            pass
+        except (ValueError, KeyError, TypeError):
+            skipped = "agent-device diff failed: " + ((res.stderr or res.stdout).strip()[:120] or "no output")
+    if skipped:
+        add("WARN", "pixels", None, f"not compared with the baseline: {skipped}", "screen")
 
     # 4. crops for eyes: visual items, then geometry failures a look can confirm or dismiss
     if cfg.get("eyes_on_fail", True):
@@ -654,7 +682,7 @@ def cmd_capture(a, approve=False):
         print(f"{spec_p} exists (it may be hand-edited). Re-run with --force to replace it.")
         return 2
     ref_dir = os.path.join(screens, a.screen)
-    snap, insets, image, shot = capture_files(a, os.path.join(ref_dir, "capture"), cfg)
+    snap, insets, image, shot = capture_files(a, os.path.join(state, "reports", "capture", a.screen), cfg)
     source = "baseline" if approve else f"reference-app:{a.platform}"
     spec = spec_from_snapshot(snap, insets, a.screen, source, cfg, image, os.path.join(ref_dir, "ref"))
     if approve and shot:
@@ -662,7 +690,7 @@ def cmd_capture(a, approve=False):
         shutil.copyfile(shot, spec["baseline_png"])
     os.makedirs(screens, exist_ok=True)
     with open(spec_p, "w") as f:
-        json.dump(spec, f, indent=1, ensure_ascii=False)
+        json.dump(portable(spec, state), f, indent=1, ensure_ascii=False)
     vis = sum(1 for e in spec["elements"] if e.get("visual"))
     print(f"spec {spec_p}: {len(spec['elements'])} elements ({vis} visual) from {source}, viewport "
           f"{snap.W}×{snap.H}, insets {insets['top']}/{insets['bottom']} ({insets['source']})")
@@ -676,8 +704,7 @@ def cmd_check(a):
     cfg = load_config(state, a.config)
     spec_p = a.spec or os.path.join(state, "screens", a.screen + ".spec.json")
     if os.path.exists(spec_p):
-        with open(spec_p) as f:
-            spec = json.load(f)
+        spec = load_spec(spec_p, state)
     else:
         print(f"note: no spec at {spec_p}; running the rules for every screen only", file=sys.stderr)
         spec = {"screen": a.screen, "source": "none", "elements": []}
@@ -691,8 +718,7 @@ def cmd_check(a):
 def cmd_audit(a):
     state = a.state or state_dir()
     cfg = load_config(state, a.config)
-    with open(a.spec) as f:
-        spec = json.load(f)
+    spec = load_spec(a.spec, state)
     with open(a.snapshot) as f:
         snap = Snap(json.load(f), a.platform)
     if a.insets:

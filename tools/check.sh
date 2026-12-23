@@ -45,7 +45,7 @@ tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 nudge() { TMPDIR="$tmp" python3 scripts/mobile-drive-nudge.py; }
 shot='{"tool_name":"Bash","tool_input":{"command":"adb exec-out screencap -p > s.png"},"session_id":"check1"}'
 first="$(echo "$shot" | nudge)"; second="$(echo "$shot" | nudge)"
-[[ "$first" == *additionalContext* && -z "$second" ]] && ok "nudge fires once per session" || bad "nudge once-per-session"
+[[ "$first" == *additionalContext* && -z "$second" ]] && ok "nudge fires on the 1st raw call, not the 2nd" || bad "nudge on the 1st raw call only"
 quiet='{"tool_name":"Bash","tool_input":{"command":"agent-device snapshot -i"},"session_id":"check2"}'
 [[ -z "$(echo "$quiet" | nudge)" ]] && ok "nudge silent on agent-device" || bad "nudge fired on agent-device"
 [[ -z "$(echo "${shot/check1/check3}" | MOBILE_DRIVE_NO_NUDGE=1 nudge)" ]] && ok "nudge opt-out" || bad "nudge opt-out"

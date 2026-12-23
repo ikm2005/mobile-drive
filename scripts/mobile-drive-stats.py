@@ -38,7 +38,9 @@ def load(since_days):
                 continue
             if e.get("ts", 0) >= cutoff:
                 events.append(e)
-    return events
+    # one report can be logged twice, by the hand-back and by SubagentStop: the hand-back is the real one
+    handed = {(e["session"], e["agent_id"]) for e in events if e.get("via") == "handback" and e.get("agent_id")}
+    return [e for e in events if e.get("via") != "stop" or (e["session"], e.get("agent_id")) not in handed]
 
 
 def pct(a, b):
@@ -201,10 +203,13 @@ def digest(events, all_notes):
     # runner
     runner = [e for e in events if e["kind"] == "runner"]
     if runner:
-        fails = [e for e in runner if e["status"] != "PASS"]
-        say(f"\nmobile-runner: {len(runner)} reports, {len(fails)} not PASS")
-        for e in fails[:3]:
-            say(f"  FAIL: {(e.get('reason') or '')[:110]}")
+        statuses = collections.Counter(e["status"] for e in runner)
+        say(f"\nmobile-runner: {len(runner)} reports: " + ", ".join(f"{n} {s}" for s, n in statuses.most_common()))
+        for e in [e for e in runner if e["status"] not in ("PASS", "UNKNOWN")][:3]:
+            say(f"  {e['status']}: {(e.get('reason') or '')[:110]}")
+        if statuses["UNKNOWN"] >= 3 and statuses["UNKNOWN"] > len(runner) / 2:
+            act("most runner reports have no status line — the runner ignores its format, or the collector no "
+                "longer sees the report (rows written before 0.2.3 are all like this)")
         since = 0 if all_notes or not os.path.exists(REVIEW_MARK) else float(open(REVIEW_MARK).read() or 0)
         notes = [(app_of.get(e["session"], "?"), n) for e in runner if e["ts"] > since for n in e.get("notes", [])]
         if notes:
@@ -247,7 +252,8 @@ def digest(events, all_notes):
     pf = os.path.expanduser("~/.claude/mobile-drive/prices.json")
     if os.path.exists(pf):
         prices = json.load(open(pf))
-    sess = [e for e in events if e["kind"] == "session"]
+    # a resumed session ends more than once, and each row holds the totals so far: keep the last one
+    sess = list({e["session"]: e for e in events if e["kind"] == "session"}.values())
 
     def cost(by_model):
         return sum(m["input"] / 1e6 * prices.get(k, {}).get("input", 0) +

@@ -7,6 +7,12 @@
           { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/mobile-drive-nudge.py\"" },
           { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/mobile-drive-metrics.py\"" }
         ]
+      },
+      {
+        "matcher": "SubagentHandback",
+        "hooks": [
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/mobile-drive-metrics.py\"" }
+        ]
       }
     ],
     "PostToolUseFailure": [

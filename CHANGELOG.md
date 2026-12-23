@@ -3,6 +3,36 @@
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/). Pre-1.0: the evidence comes from one app.
 
+## [0.2.3] — 2026-12-24
+
+Driven by two months of real use: long QA walks by `mobile-runner` cost far more than the benchmark
+task, and the metrics did not show it.
+
+### Fixed
+- **Runner and inspector reports are recorded again.** Current Claude Code delivers a subagent's report
+  through the `SubagentHandback` tool, and `SubagentStop` holds only leftover text: 19 of 20 runner
+  reports were stored as `UNKNOWN`, without notes. A new `PostToolUse` hook reads the hand-back, and the
+  digest prefers it; older versions still go through `SubagentStop`.
+- **Raw taps and screenshots behind a variable or a wrapper script** (`$ADB shell input tap`,
+  `./a.sh exec-out screencap`) are now seen by the nudge and the collector. On past transcripts the
+  collector went from 160 to 512 raw calls by the runner.
+- **Screen specs work on other machines.** `crop` and `baseline_png` are saved relative to the state
+  folder. Specs with absolute paths still work.
+- `ui-audit.py check` warns when the baseline comparison could not run (image missing, no screenshot,
+  the diff failed). It used to skip it silently.
+- `ui-audit.py capture` and `approve` keep the raw screenshot and snapshot in `reports/capture/<screen>/`
+  (git-ignored) instead of `screens/`, which is meant to be committed.
+- Digest: taps at different coordinates no longer count as the same tap repeated, and a resumed
+  session counts once.
+
+### Changed
+- **Nudge:** it counts per agent, so each runner gets its own three reminders, and the runner has its own
+  text. It used to be told to delegate to itself.
+- **`mobile-runner`:** it uses `agent-device` even when the brief shows adb commands, and reads a
+  screenshot only for a visual check. New statuses `PARTIAL` and `BLOCKED`, and one line per check when
+  the caller lists several.
+- The digest lists runner reports by status and says so when most have none.
+
 ## [0.2.2] — 2026-11-14
 
 ### Fixed

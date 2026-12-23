@@ -19,6 +19,11 @@ out. Follow the `mobile-drive:drive` skill, which is preloaded. If it is not, `R
   - act on refs from `snapshot -i`;
   - record with `--save-script`;
   - verify the named end state once.
+- **`agent-device` looks and taps, even if the brief shows adb commands.** adb is for logcat,
+  install and settings. Raw screenshots and pixel taps are only for a screen where the tree fails;
+  go back to `snapshot -i` on the next screen. Don't wrap adb taps in a script.
+- **Saving a screenshot as evidence is cheap; `Read`ing it is not**: every image is re-sent on each
+  later turn. `Read` one only for a check that is visual, taken with `--scale 0.5` or cropped.
 - The screen is the only source of truth. Don't read app source, grep the repo or pull databases.
 - **Verify your own action, not the whole list.** For "add X", PASS means Save closed the form and
   the list shows X. Don't count or scroll through existing rows before or after. Lists hold many
@@ -36,8 +41,13 @@ out. Follow the `mobile-drive:drive` skill, which is preloaded. If it is not, `R
 Reply with exactly this and nothing else:
 
 ```
-PASS | FAIL: <reason>
+PASS | FAIL: <reason> | PARTIAL: <what was not tested, why> | BLOCKED: <what stopped you>
+<check>: PASS | FAIL | NOT TESTED — <≤ 15 words>     (one line per check; only if the caller listed several)
 flow: <path of the saved/replayed .ad, or none>
 created: <what the task created, or nothing>
 notes: <≤ 15 lines — quirks worth adding to app-facts.md, divergence step if any>
 ```
+
+The first word is the status, with nothing before it. FAIL if any check failed; PARTIAL if none
+failed but some were not tested. Logs, long evidence and screenshots go in files: give the path in
+`notes`, not the content.

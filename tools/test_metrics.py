@@ -201,6 +201,18 @@ raw_cases = [("adb exec-out screencap -p > s.png", "raw_screenshot"), ("adb -s e
              ("axe tap -x 1 -y 2", "raw_tap"), ('"$ANDROID_HOME/platform-tools/adb" shell input swipe 1 2 3 4', "raw_tap")]
 got = [[x["type"] for x in bash(f"raw{n}", c) if x["kind"] == "fallback"] for n, (c, _) in enumerate(raw_cases)]
 expect("raw fallbacks by type", got == [[t] for _, t in raw_cases], got)
+wrapped = [("A=/tmp/a.sh; $A shell input tap 1 2", ["raw_tap"]), ("./a.sh shell input swipe 1 2 3 4", ["raw_tap"]),
+           ("$ADB -s emulator-5554 exec-out screencap -p > s.png", ["raw_screenshot"]),
+           ("cd /tmp; ./a.sh shell input tap 1 2; sleep 2; ./a.sh exec-out screencap -p > s.png",
+            ["raw_tap", "raw_screenshot"]), ("$ADB shell uiautomator dump /sdcard/u.xml", ["raw_tree_dump"]),
+           ('$ADB shell "input touchscreen tap 1 2"', ["raw_tap"])]
+for n, (c, want) in enumerate(wrapped):
+    got = [x["type"] for x in bash(f"wrap{n}", c) if x["kind"] == "fallback"]
+    expect(f"raw call behind a wrapper: {c[:50]}", got == want, got)
+for n, c in enumerate(['echo "$ADB shell input tap 1 2"', 'grep -rn "shell input tap" docs', "./a.sh shell dumpsys window",
+                       "cat > a.md <<'EOF'\n./a.sh shell input tap 1 2\nEOF", "rg 'exec-out screencap' .",
+                       'git commit -m "drop ./a.sh shell input tap 1 2"']):
+    expect(f"not a raw call: {c[:45]!r}", bash(f"notraw{n}", c) == [], events(f"notraw{n}"))
 expect("raw fallback text inside echo is not a call", bash("raw-echo", 'echo "adb shell input tap 1 2"') == [])
 expect("non-mobile command records nothing", bash("plain", "ls -la") == [])
 for n in range(3):
@@ -211,6 +223,12 @@ evs = bash("rep", "agent-device press @e8")
 reps = [x.get("repeat", False) for x in ad(evs)]
 expect("repeat detection", reps == [False, True, True, False, False, False] and
        {x["agent"] for x in ad(evs)} == {"general-purpose", "main"}, reps)
+for x, y in ((10, 20), (10, 90), (10, 90)):
+    evs = bash("rep-xy", f"agent-device press {x} {y}")
+expect("two different points are not a repeat, the same point is",
+       [x.get("repeat", False) for x in ad(evs)] == [False, False, True], ad(evs))
+expect("coordinates are never recorded", all("at" not in x for x in ad(evs)) and "90" not in "".join(
+    json.dumps({k: v for k, v in x.items() if k != "ts"}) for x in ad(evs)), ad(evs))
 expect("session marker written", os.path.exists(os.path.join(md.DIR, ".sessions", "rep")))
 
 # 3. on_subagent_stop
@@ -232,6 +250,41 @@ expect("runner FAIL reason, empty report UNKNOWN", (runs[1]["status"], runs[1]["
 expect("inspector verdict counts", len(insp) == 1 and (insp[0].get("pass"), insp[0].get("fail"), insp[0].get("unsure")) ==
        (2, 1, 1), insp)
 expect("other subagents ignored", len(evs) == 4, evs)
+
+# 3b. the report arrives through the SubagentHandback tool; SubagentStop fires too, before or after it, with
+# leftover narration or the same report. Both are logged; stats.load() keeps the hand-back.
+def handback(agent_id, message, agent_type="mobile-drive:mobile-runner", stop_first=False, last="Close via X."):
+    calls = [{"hook_event_name": "PostToolUse", "tool_name": "SubagentHandback", "session_id": "hb",
+              "agent_id": agent_id, "agent_type": agent_type, "tool_input": {"message": message}},
+             {"hook_event_name": "SubagentStop", "session_id": "hb", "agent_id": agent_id,
+              "agent_type": agent_type, "last_assistant_message": last}]
+    for c in reversed(calls) if stop_first else calls:
+        run_main(md, json.dumps(c))
+
+
+def kept():
+    return [e for e in st.load(30) if e["session"] == "hb"]
+
+
+handback("a1", "PASS (one app skipped)\nflow: none\ncreated: nothing\nnotes: Save needs a name")
+handback("a2", "FAIL: the banner is wrong\nflow: none", stop_first=True, last="FAIL: the banner is wrong\nflow: none")
+handback("a3", "**PARTIAL: B11 not tested, no camera**\nB10: PASS")
+handback("a4", "BLOCKED: emulator hung")
+handback("a5", "TEC-1 walk: every check passed")
+handback("a6", "icon: FAIL — other icon\nsave: PASS — ok", "mobile-drive:ui-inspector")
+handback("a7", "PASS", "Explore")
+evs = kept()
+got = [(x["status"], x.get("reason")) for x in evs if x["kind"] == "runner"]
+expect("hand-back: one row per report, with its status", got == [
+    ("PASS", None), ("FAIL", "the banner is wrong"), ("PARTIAL", "B11 not tested, no camera"),
+    ("BLOCKED", "emulator hung"), ("UNKNOWN", "TEC-1 walk: every check passed")], got)
+expect("hand-back: notes are kept", evs[0]["notes"] == ["Save needs a name"], evs[0])
+expect("hand-back: inspector counted once, other agents ignored", len(evs) == 6 and evs[5]["kind"] == "inspector" and
+       (evs[5].get("pass"), evs[5].get("fail")) == (1, 1), evs[5:])
+run_main(md, json.dumps({"hook_event_name": "SubagentStop", "session_id": "hb", "agent_id": "a8",
+                         "agent_type": "mobile-drive:mobile-runner", "last_assistant_message": "PASS"}))
+expect("no hand-back (older Claude Code): SubagentStop records it", kept()[-1]["status"] == "PASS" and
+       len(kept()) == 7, kept())
 
 # 4. on_session_end: device-only tokens from the fixture transcript
 DEV = [3 + 9 * k for k in range(10)]
@@ -315,6 +368,19 @@ expect("nudge: an old empty marker counts as one call", [bool(o.strip()) for o i
 open(os.path.join(TMP, "mobile-drive-nudged-nudge-e"), "w").write("garbage")
 expect("nudge: an unreadable count restarts at one", not run_main(nd, shot("nudge-e")))
 
+as_agent = lambda aid, atype, cmd="./a.sh shell input tap 1 2": json.dumps(
+    {"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": "nudge-f", "agent_id": aid, "agent_type": atype})
+expect("nudge: a wrapped tap counts, per agent",
+       bool(run_main(nd, shot("nudge-f", "$ADB shell input tap 1 2"))) and
+       bool(run_main(nd, as_agent("r1", "mobile-drive:mobile-runner"))) and
+       bool(run_main(nd, as_agent("r2", "mobile-drive:mobile-runner"))) and
+       not run_main(nd, as_agent("r1", "mobile-drive:mobile-runner")))
+outs = [run_main(nd, as_agent("r3", "mobile-drive:mobile-runner")) for _ in range(13)]
+expect("nudge: the runner gets its own text and is never told to delegate",
+       [n for n, o in enumerate(outs, 1) if o.strip()] == [1, 4, 12] and "snapshot -i" in outs[0] and
+       "4 raw" in outs[3] and "mobile-runner" not in "".join(outs), outs)
+expect("nudge: other subagents get the general text", "mobile-drive:mobile-runner" in run_main(nd, as_agent("g1", "Explore")))
+
 # 7. digest
 use_dir(os.path.join(TMP, "metrics-digest"))
 os.makedirs(os.path.join(os.environ["HOME"], ".claude", "mobile-drive"))
@@ -392,6 +458,17 @@ for needle in ("walk(s) of >5 steps", "checkout.ios.ad` step 4 keeps breaking", 
                "`help wait` looked up 4×", "Save never enabled", "pending review", "UNSURE >30%", "'missing' fires",
                "Risky taps: Delete account", "Collector errors: 1", "unscaled"):
     expect(f"digest finds: {needle}", needle in text, needle)
+
+resumed = [{"ts": now, "session": "res", "kind": "ad", "agent": "main", "verb": "snapshot"}] + [
+    {"ts": now + k, "session": "res", "kind": "session", "turns": 9, "peak_context": 10, "by_model": {},
+     "mobile_calls": 1, "mobile_input": 1000 * (k + 1), "mobile_output": 1, "mobile_by_model": {}} for k in range(2)]
+text = st.digest(resumed, False)
+expect("digest: a resumed session counts once, with its last totals", "n=1, input 2,000 tok" in text, text)
+reports = [{"ts": now, "session": "u", "kind": "runner", "status": s, "reason": "why " + s, "notes": []}
+           for s in ("UNKNOWN", "UNKNOWN", "UNKNOWN", "PARTIAL", "PASS")]
+text = st.digest(reports, False)
+expect("digest: reports by status, unknown ones apart from failures", "5 reports: 3 UNKNOWN, 1 PARTIAL, 1 PASS" in text and
+       "PARTIAL: why PARTIAL" in text and "why UNKNOWN" not in text and "no status line" in text, text)
 
 # 8. stats main(): --json, --mark-reviewed, no events
 out = run_main(st, "", ["stats", "--json", "--since", "30"])

@@ -51,7 +51,7 @@ display cutout, visible keyboard). Nothing is configured for them.
     { "key": "item_add", "id": "item_add", "label": "Add", "kind": "button",
       "rect_norm": [0.84, 0.0, 0.11, 0.06], "required": true },
     { "key": "item_icon", "id": "item_icon", "kind": "image", "visual": true,
-      "crop": "<state>/screens/items/ref/item_icon.png", "rect_norm": [0.05, 0.07, 0.09, 0.05] },
+      "crop": "screens/items/ref/item_icon.png", "rect_norm": [0.05, 0.07, 0.09, 0.05] },
     { "key": "header", "label": "Items", "kind": "image", "edge_to_edge": true,
       "rect_norm": [0, -0.07, 1, 0.2] }
   ],
@@ -73,6 +73,8 @@ display cutout, visible keyboard). Nothing is configured for them.
 - **`required: false`:** the element may be absent. A missing required element is a FAIL.
 - **`visual: true`:** geometry can't judge this element. Its reference `crop` is compared with the
   same region now. Identical pixels pass silently; otherwise it goes to the inspector.
+- **Image paths** (`crop`, `baseline_png`) are relative to `<state>`, so a committed spec works on
+  every machine. Commit the images in `screens/<screen>/` with it.
 - **`edge_to_edge: true`:** this element may sit under the system bars.
 - **Baseline specs** also carry `baseline_png`, the approved full screenshot used for the pixel
   gate.
@@ -101,4 +103,4 @@ Leave out decoration (dividers, backgrounds, guides).
 | `overlap` | FAIL | Two tap targets overlap by more than 20% of the smaller one |
 | `tap-size` | WARN | A visible tap target is smaller than `min_target` |
 | `truncated` | WARN | Text ends in an ellipsis |
-| `pixels` | WARN | For `baseline`: more than `pixel_mismatch_max`% of pixels differ |
+| `pixels` | WARN | For `baseline`: more than `pixel_mismatch_max`% of pixels differ, or the comparison could not run (for example, the baseline image is missing) |
